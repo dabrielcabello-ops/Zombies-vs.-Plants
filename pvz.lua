@@ -1,7 +1,8 @@
--- Luau | Matcha | VantaH PvZ controls
--- Local input adjustments keep Roblox input enabled and remove automatic clicks.
-local priorPanel = _G.olivia_pvz_panel
-if priorPanel and priorPanel.close then priorPanel.close() end
+-- Luau | Matcha | VantaH PvZ controls and Speedrun tab
+-- All features OFF on load. END stops/restores. Right Shift opens menu.
+-- Reviewed VantaUI source; input blocking and automatic click removed.
+local prior = _G.olivia_pvz_panel
+if prior and prior.close then prior.close() end
 local function loadPanelLibrary()
 local ps = game:GetService("Players")
 local runs = game:GetService("RunService")
@@ -2622,6 +2623,7 @@ local function write(e, n)
     return changed > 0
 end
 function state.stopAll()
+    if state.speedrunStop then state.speedrunStop() end
     state.fire, state.sun, state.cards = false, false, false
     for _, toggle in pairs(toggles) do toggle:Set(false) end
     state.status = "Stopped. Normal plant timing resumes."
@@ -2794,4 +2796,227 @@ task.spawn(function()
 end)
 pcall(setrobloxinput,true)
 print("VantaH PvZ panel ready | All features OFF | Right Shift: menu | END: stop all")
+
+local panel = _G.olivia_pvz_panel
+local ui = _G.VantaUI
+if not panel or not ui then return end
+local lp = game:GetService("Players").LocalPlayer
+local state = {damage=false, protection=false, waves=false, multiplier=10, definitions={}, plants={}, boards={}, status="Speedrun controls OFF", busy=false, writes=0, waveWrites=0}
+panel.speedrun = state
+local controls = {}
+local function read(e)
+    if not e then return nil end
+    local rows=readtbl(e.addr,1)
+    local r=rows and rows[1]
+    if not r or r.key~=e.key or r.type~=e.type then return nil end
+    if r.type=="number" then local n=tonumber(r.value); if n and n==n and math.abs(n)<10000000 then return n end end
+    if r.type=="boolean" then
+        if r.value==true or r.value=="true" then return true end
+        if r.value==false or r.value=="false" then return false end
+    end
+end
+local function write(e,value)
+    if read(e)==nil then return false end
+    local count=tonumber(applygc({e},e.key,value)) or 0
+    state.writes=state.writes+count
+    return count>0
+end
+local function hostAllowed()
+    return lp:GetAttribute("PvZCoopRole")~="guest"
+end
+local function restoreDamage()
+    if game.JobId~=panel.job then return end
+    for _,d in ipairs(state.definitions) do
+        if d.applied and read(d.entry)==d.applied and read(d.identity)==d.id then write(d.entry,d.original) end
+        d.applied=nil
+    end
+end
+local function restorePlants()
+    if game.JobId~=panel.job then return end
+    for _,p in ipairs(state.plants) do
+        local health=read(p.mPlantHealth)
+        if p.boosted and read(p.mSeedType)==p.id and read(p.mDead)==false and health and health>p.original then write(p.mPlantHealth,p.original) end
+        p.boosted=false
+    end
+end
+function panel.speedrunStop()
+    state.damage,state.protection,state.waves=false,false,false
+    for _,c in pairs(controls) do c:Set(false) end
+    restoreDamage(); restorePlants()
+    state.status="Stopped; damage and health boosts restored."
+end
+local function grouped(cache,count,callback)
+    local g={}
+    local function flush()
+        local n,lo,hi=0,math.huge,0
+        for _,e in pairs(g) do n=n+1; lo=math.min(lo,e.addr); hi=math.max(hi,e.addr) end
+        if n==count and hi-lo<8192 then callback(g) end
+    end
+    for _,e in ipairs(cache or {}) do if g[e.key] then flush(); g={} end; g[e.key]=e end
+    flush()
+end
+local function loadDefinitions(cache)
+    local list,seen={},{}
+    grouped(cache,2,function(g)
+        if not g.mDamage or not g.mProjectileType then return end
+        local id,value=read(g.mProjectileType),read(g.mDamage)
+        if id and id>=0 and id<=12 and id~=9 and value and value>0 and value<10000 and not seen[g.mDamage.addr] then
+            seen[g.mDamage.addr]=true
+            list[#list+1]={entry=g.mDamage,identity=g.mProjectileType,id=id,original=value}
+        end
+    end)
+    state.definitions=list
+end
+local function loadPlants(cache)
+    local list,seen={},{}
+    grouped(cache,4,function(g)
+        if not g.mSeedType or not g.mPlantHealth or not g.mDead or not g.mIsOnBoard then return end
+        local id,health=read(g.mSeedType),read(g.mPlantHealth)
+        if id and id>=0 and id<=52 and health and health>0 and health<=65535 and read(g.mDead)==false and read(g.mIsOnBoard)==true and not seen[g.mSeedType.addr] then
+            seen[g.mSeedType.addr]=true; g.id=id; g.original=health; list[#list+1]=g
+        end
+    end)
+    state.plants=list
+end
+local function loadBoards(cache)
+    local list={}
+    local function near(key,anchor)
+        local best,dist=nil,12000
+        for _,e in ipairs(cache or {}) do
+            if e.key==key and (e.type=="number" or e.type=="boolean") then
+                local delta=math.abs(e.addr-anchor.addr)
+                if delta<dist and read(e)~=nil then best,dist=e,delta end
+            end
+        end
+        return best
+    end
+    for _,e in ipairs(cache or {}) do
+        if e.key=="mZombieCountDown" and e.type=="number" and read(e) then
+            local b={timer=e}
+            b.main=near("mMainCounter",e); b.wave=near("mCurrentWave",e); b.total=near("mNumWaves",e)
+            b.huge=near("mHugeWaveCountDown",e); b.complete=near("mLevelComplete",e); b.fade=near("mBoardFadeOutCounter",e)
+            local wave,total=read(b.wave),read(b.total)
+            if b.main and b.huge and b.complete and b.fade and wave and total and total>0 and total<=100 and wave>=0 and wave<=total then
+                b.mainValue=read(b.main); b.sampleAt=tick(); b.lastWave=wave; b.waveAt=tick(); list[#list+1]=b
+            end
+        end
+    end
+    if #list<=4 then state.boards=list else state.boards={} end
+end
+local function damageOn(value)
+    state.damage=false
+    restoreDamage()
+    if not value then return end
+    if not hostAllowed() then state.status="Guest mode: ask the host to run shared controls."; controls.damage:Set(false); return end
+    if #state.definitions==0 then state.status="Fire a peashooter, then scan speedrun targets."; controls.damage:Set(false); return end
+    local applied=0
+    for _,d in ipairs(state.definitions) do
+        if read(d.identity)==d.id and read(d.entry)==d.original then
+            local target=math.min(100000,d.original*state.multiplier)
+            if write(d.entry,target) then d.applied=target; applied=applied+1 end
+        end
+    end
+    if applied==0 then controls.damage:Set(false); state.status="Damage references expired; scan again."; return end
+    state.damage=true; state.status="Damage multiplier applied to verified projectile definitions."
+end
+local function scan()
+    if state.busy then return end
+    panel.stopAll(); state.busy=true; panel.busy=true; state.status="Scanning speedrun targets..."
+    task.spawn(function()
+        local ok,err=pcall(function()
+            local damage=findgc("mProjectileType",{mProjectileType="number",mDamage="number"})
+            local plants=findgc("mPlantCol",{mSeedType="number",mPlantHealth="number",mDead="boolean",mIsOnBoard="boolean"})
+            local board=getgc({"mZombieCountDown","mMainCounter","mCurrentWave","mNumWaves","mHugeWaveCountDown","mLevelComplete","mBoardFadeOutCounter"})
+            if not panel.running then return end
+            loadDefinitions(damage); loadPlants(plants); loadBoards(board)
+            state.status=string.format("Found %d damage / %d plants / %d boards",#state.definitions,#state.plants,#state.boards)
+        end)
+        if not ok then state.status="Scan failed: "..tostring(err) end
+        state.busy=false; panel.busy=false
+    end)
+end
+local tab=panel.window:AddTab("Speedrun")
+local power=tab:AddSection("Power", "Left")
+local timing=tab:AddSection("Wave timing", "Right")
+local tools=tab:AddSection("Controls", "Left")
+local status=tab:AddSection("Session", "Right")
+controls.damage=power:AddToggle({Title="High projectile damage",Default=false})
+controls.damage:OnChanged(damageOn)
+power:AddSlider({Title="Damage multiplier",Min=2,Max=50,Default=10,Decimals=0,Suffix="x"}):OnChanged(function(v)
+    state.multiplier=v; if state.damage then damageOn(true) end
+end)
+controls.protection=power:AddToggle({Title="Plant health protection",Default=false})
+controls.protection:OnChanged(function(v)
+    state.protection=false
+    if not v then restorePlants(); return end
+    if not hostAllowed() or #state.plants==0 then controls.protection:Set(false); state.status="Scan plants first; shared controls require host."; return end
+    state.protection=true
+end)
+power:AddLabel("Health floor: 10,000; does not revive plants")
+controls.waves=timing:AddToggle({Title="Shorter wave waits",Default=false})
+controls.waves:OnChanged(function(v)
+    state.waves=false
+    if not v then return end
+    if not hostAllowed() or #state.boards==0 then controls.waves:Set(false); state.status="No verified board. Scan during an active level."; return end
+    state.waves=true
+end)
+timing:AddLabel("Uses game's low-health wave gate")
+timing:AddLabel("At least 2 seconds between wave advances")
+timing:AddLabel("Preserves huge-wave intros and level endings")
+timing:AddButton({Title="Custom simulation speed unavailable",Disabled=true})
+timing:AddLabel("Use native speed selector for unlocked speeds")
+tools:AddButton({Title="Scan speedrun targets",Callback=scan})
+tools:AddButton({Title="STOP ALL + restore boosts",Primary=true,Callback=panel.stopAll})
+tools:AddLabel("Scan again after planting or changing levels")
+local statusText=status:AddLabel(state.status)
+local roleText=status:AddLabel("Role: checking")
+local counts=status:AddLabel("Targets: not scanned")
+status:AddLabel("All speedrun features start OFF")
+status:AddLabel("END: stop + restore | Right Shift: menu")
+state.scan=scan
+state.loadDefinitions=loadDefinitions
+state.loadPlants=loadPlants
+state.loadBoards=loadBoards
+if _G.pvzDamageTyped then loadDefinitions(_G.pvzDamageTyped) end
+if _G.pvzProtectionProbe then loadPlants(_G.pvzProtectionProbe) end
+if _G.pvzRunCache then loadBoards(_G.pvzRunCache) end
+task.spawn(function()
+    while panel.running do
+        if game.JobId~=panel.job then break end
+        if not hostAllowed() and (state.damage or state.protection or state.waves) then panel.speedrunStop() end
+        if not state.busy and hostAllowed() then
+            if state.protection then
+                for _,p in ipairs(state.plants) do
+                    local health=read(p.mPlantHealth)
+                    if read(p.mSeedType)==p.id and read(p.mDead)==false and read(p.mIsOnBoard)==true and health and health>0 and health<10000 then
+                        if write(p.mPlantHealth,10000) then p.boosted=true end
+                    end
+                end
+            end
+            if state.waves then
+                for _,b in ipairs(state.boards) do
+                    local now=tick()
+                    local main,wave,timer=read(b.main),read(b.wave),read(b.timer)
+                    if wave and wave~=b.lastWave then b.lastWave=wave; b.waveAt=now; b.gated=false end
+                    if main and wave and timer and b.mainValue then
+                        local dt=now-b.sampleAt
+                        local moving=main>b.mainValue
+                        if b.lastTimer and b.lastTimer>200 and timer<=200 and b.lastTimer-timer>dt*500+50 then b.gated=true end
+                        local total,fade=read(b.total),read(b.fade)
+                        if moving and b.gated and total and fade and now-b.waveAt>=2 and timer>6 and timer<=200 and wave<total and read(b.huge)==0 and read(b.complete)==false and fade<0 then
+                            if write(b.timer,6) then b.gated=false; state.waveWrites=state.waveWrites+1; state.status="Shortened a health-gated wave wait." end
+                        end
+                    end
+                    b.mainValue,b.lastTimer,b.sampleAt=main,timer,now
+                end
+            end
+        end
+        statusText:SetText(state.status)
+        roleText:SetText("Role: "..tostring(lp:GetAttribute("PvZCoopRole") or "solo"))
+        counts:SetText(string.format("Damage %d | Plants %d | Boards %d",#state.definitions,#state.plants,#state.boards))
+        task.wait(0.2)
+    end
+end)
+state.controls=controls
+print("Speedrun tab ready; all controls OFF. Custom simulation speed unavailable.")
 
